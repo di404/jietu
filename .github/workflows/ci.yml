@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Test
+        run: cargo test --release
+
+      - name: Bundle universal app
+        run: |
+          ./bundle.sh --release
+          cargo build --release --target x86_64-apple-darwin
+          APP="../build/rust/截图.app"
+          lipo -create target/release/jietu target/x86_64-apple-darwin/release/jietu \
+            -output "$APP/Contents/MacOS/Jietu"
+          codesign --force --sign - --identifier com.fuyingdi.jietu "$APP"
+          lipo -info "$APP/Contents/MacOS/Jietu"
+          codesign -dv "$APP"
+          VERSION="${GITHUB_REF_NAME#v}"
+          [[ "$GITHUB_REF_TYPE" == "tag" ]] || VERSION="dev"
+          ditto -c -k --keepParent "$APP" "../build/Jietu-$VERSION-macos-universal.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jietu-macos
+          path: build/*.zip
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" ../build/*.zip \
+            --title "$GITHUB_REF_NAME" --notes-file ../.github/release-notes.md
