@@ -17,7 +17,7 @@ use crate::gfx::{Gpu, Host, Painted};
 pub enum Mode {
     /// 普通区域截图
     Edit,
-    /// 连续截图选区域：工具栏只有“取消”和“开始连续截图”
+    /// 连续截图选区域：框好松手就开始，没有工具栏
     Pick,
 }
 
@@ -69,11 +69,8 @@ enum BarItem {
     Save,
     Copy,
     Cancel,
-    Start,
     Separator,
 }
-
-const START_TITLE: &str = "开始连续截图";
 
 impl BarItem {
     fn symbol(self) -> Option<&'static str> {
@@ -97,7 +94,6 @@ impl BarItem {
             BarItem::Save => "保存到截图文件夹（⌘S）",
             BarItem::Copy => "复制并完成（回车）",
             BarItem::Cancel => "取消（Esc）",
-            BarItem::Start => "确定区域（回车）",
             BarItem::Separator => return None,
         })
     }
@@ -549,28 +545,24 @@ impl View {
                 ]);
                 v
             }
-            Mode::Pick => vec![BarItem::Cancel, BarItem::Start],
+            Mode::Pick => vec![],
         }
     }
 
     /// 工具栏各项的位置；不显示时返回 None
-    fn toolbar(&self, ctx: &egui::Context, mode: Mode) -> Option<(Rect, Vec<(BarItem, Rect)>)> {
-        if self.phase != Phase::Selected || self.drag != Drag::None {
+    fn toolbar(&self, mode: Mode) -> Option<(Rect, Vec<(BarItem, Rect)>)> {
+        if self.phase != Phase::Selected || self.drag != Drag::None || mode != Mode::Edit {
             return None;
         }
         let sel = self.selection?;
         let (height, pad) = (40.0, 5.0);
         let items = Self::bar_items(mode);
-        let start_w = ctx
-            .fonts_mut(|f| f.layout_no_wrap(START_TITLE.into(), crate::fonts::semibold(13.0), Color32::WHITE).size().x)
-            + 28.0;
         let mut x = pad;
         let mut frames = Vec::new();
         for item in items {
             let w = match item {
                 BarItem::Separator => 11.0,
                 BarItem::Color(_) => 24.0,
-                BarItem::Start => start_w,
                 _ => 34.0,
             };
             frames.push((item, Rect::from_min_size(Pos2::new(x, pad), Vec2::new(w, height - pad * 2.0))));
@@ -616,7 +608,6 @@ impl View {
             BarItem::Copy => self.request = Some(Request::Copy),
             BarItem::Save => self.request = Some(Request::Save),
             BarItem::Pin => self.request = Some(Request::Pin),
-            BarItem::Start => self.request = Some(Request::Start),
             BarItem::Separator => {}
         }
     }
@@ -632,7 +623,9 @@ impl View {
             }
             return;
         }
-        self.perform(if mode == Mode::Edit { BarItem::Copy } else { BarItem::Start });
+        if mode == Mode::Edit {
+            self.perform(BarItem::Copy);
+        }
     }
 
     // MARK: 鼠标
@@ -1061,7 +1054,7 @@ impl View {
                     self.shift = modifiers.shift;
                     match (button, pressed) {
                         (egui::PointerButton::Primary, true) => {
-                            let tb = self.toolbar(ctx, mode);
+                            let tb = self.toolbar(mode);
                             self.on_down(ctx, pos, mode, &tb);
                         }
                         (egui::PointerButton::Primary, false) => self.on_up(pos),
@@ -1080,6 +1073,10 @@ impl View {
                 egui::Event::Key { key, pressed: true, modifiers, .. } if !editing => self.on_key(key, modifiers, mode),
                 _ => {}
             }
+        }
+        // 连续截图：框好（或点选窗口、回车选中）就开始，之后在边框上继续调整
+        if mode == Mode::Pick && self.phase == Phase::Selected && self.drag == Drag::None && self.request.is_none() {
+            self.request = Some(Request::Start);
         }
         let painter = ctx.layer_painter(egui::LayerId::background());
         let b = self.bounds();
@@ -1129,7 +1126,7 @@ impl View {
 
         self.text_input(ctx);
 
-        let toolbar = self.toolbar(ctx, mode);
+        let toolbar = self.toolbar(mode);
         if let Some(tb) = &toolbar {
             self.draw_toolbar(ctx, tb);
         } else {
@@ -1213,11 +1210,6 @@ impl View {
                         p.circle_stroke(f.center(), 10.0, Stroke::new(1.5, Color32::WHITE));
                     }
                     p.circle_filled(f.center(), 7.0, PALETTE[ci]);
-                }
-                BarItem::Start => {
-                    let fill = if hover == Some(item) { ACCENT.lerp_to_gamma(Color32::WHITE, 0.15) } else { ACCENT };
-                    p.rect_filled(f.shrink2(Vec2::new(3.0, 1.0)), 6, fill);
-                    p.text(f.center(), Align2::CENTER_CENTER, START_TITLE, crate::fonts::semibold(13.0), Color32::WHITE);
                 }
                 _ => {
                     if selected || (hover == Some(item) && enabled) {

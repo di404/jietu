@@ -67,8 +67,6 @@ struct App {
     pins: Vec<pin::Pin>,
     next_pin: u32,
     session: Option<continuous::Session>,
-    /// 连续截图中正在重新选择区域
-    reselecting: bool,
     finishes: Vec<finish::View>,
     settings: Option<settings::Settings>,
     proxy: EventLoopProxy<AppEvent>,
@@ -161,7 +159,18 @@ impl App {
                 let Some(m) = self.overlay.as_ref().map(|o| o.screens[0].v.monitor.clone()) else { return };
                 let rect = [m.frame[0] + 200.0, m.frame[1] + 150.0, 640.0, 360.0];
                 self.start_session(el, rect, m);
+                if std::env::args().any(|a| a == "adjust") {
+                    // 调试：不截图，模拟把右下角往外拖，看可调整的边框
+                    self.timers.push((Instant::now() + Duration::from_millis(1500), Delayed::ContScript(10)));
+                    return;
+                }
                 next(self, 800);
+            }
+            10 => {
+                let gpu = self.gpu.as_ref().unwrap();
+                if let Some(s) = &mut self.session {
+                    s.debug_drag(gpu, (1, 1), (120.0, 80.0));
+                }
             }
             1..=3 => {
                 self.shoot();
@@ -222,45 +231,23 @@ impl App {
 
     fn start_session(&mut self, el: &ActiveEventLoop, rect: [f64; 4], monitor: MonitorInfo) {
         let gpu = self.gpu.as_ref().unwrap();
-        if self.reselecting {
-            self.reselecting = false;
-            if let Some(s) = &mut self.session {
-                s.set_region(rect, monitor);
-                s.show(gpu);
-            }
-        } else {
-            match continuous::Session::new(el, gpu, rect, monitor) {
-                Ok(s) => self.session = Some(s),
-                Err(e) => {
-                    log::write(&format!("开始连续截图失败：{e}"));
-                    return;
-                }
+        match continuous::Session::new(el, gpu, rect, monitor) {
+            Ok(s) => self.session = Some(s),
+            Err(e) => {
+                log::write(&format!("开始连续截图失败：{e}"));
+                return;
             }
         }
         self.set_shoot_key(true);
     }
 
-    fn reselect(&mut self, el: &ActiveEventLoop) {
+    /// 取消连续截图，截到的图都不要；还没返回的截图回来时会被丢掉
+    fn cancel_session(&mut self) {
         let gpu = self.gpu.as_ref().unwrap();
-        if let Some(s) = &mut self.session {
+        if let Some(mut s) = self.session.take() {
             s.hide(gpu);
         }
         self.set_shoot_key(false);
-        self.reselecting = true;
-        self.begin_overlay(el, Mode::Pick);
-        if !self.overlay.as_ref().is_some_and(|o| o.is_open()) {
-            // 遮罩没打开（比如没有权限），恢复原来的区域
-            self.cancel_reselect();
-        }
-    }
-
-    fn cancel_reselect(&mut self) {
-        self.reselecting = false;
-        let gpu = self.gpu.as_ref().unwrap();
-        if let Some(s) = &mut self.session {
-            s.show(gpu);
-        }
-        self.set_shoot_key(true);
     }
 
     fn end_session(&mut self, el: &ActiveEventLoop, mode: continuous::EndMode) {
@@ -414,9 +401,6 @@ impl App {
         match outcome {
             Outcome::Close => {
                 platform::restore_frontmost();
-                if self.reselecting {
-                    self.cancel_reselect();
-                }
             }
             Outcome::Copy(img) => {
                 if !output::copy(&img) {
@@ -656,7 +640,7 @@ impl ApplicationHandler<AppEvent> for App {
         {
             match s.window_event(gpu, id, &event) {
                 Some(continuous::HudItem::Shoot) => self.shoot(),
-                Some(continuous::HudItem::Reselect) => self.reselect(el),
+                Some(continuous::HudItem::Cancel) => self.cancel_session(),
                 Some(continuous::HudItem::End(mode)) => self.end_session(el, mode),
                 None => {}
             }
@@ -757,7 +741,6 @@ fn main() {
         pins: Vec::new(),
         next_pin: 1,
         session: None,
-        reselecting: false,
         finishes: Vec::new(),
         settings: None,
         proxy,

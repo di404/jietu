@@ -175,12 +175,7 @@ impl Gallery {
                         let save_text = format!("保存 {n} 张");
                         let ws = button_width(ui, &save_text);
                         let x_save = r.right() - PAD - ws;
-                        let wd = button_width(ui, "删除这张");
-                        let (_, del) = button(ui, x_save - 10.0 - wd, y, "删除这张", false, can_remove);
                         let (_, save) = button(ui, x_save, y, &save_text, true, true);
-                        if del {
-                            *pending = Some(Pending::Remove(*current));
-                        }
                         if save {
                             *pending = Some(Pending::Save);
                         }

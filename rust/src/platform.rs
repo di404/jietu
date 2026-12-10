@@ -204,6 +204,12 @@ mod mac {
         }
     }
 
+    pub fn set_click_through(window: &Window, on: bool) {
+        if let Some(w) = ns_window(window) {
+            w.setIgnoresMouseEvents(on);
+        }
+    }
+
     pub fn set_alpha(window: &Window, alpha: f64) {
         if let Some(w) = ns_window(window) {
             w.setAlphaValue(alpha);
@@ -318,6 +324,10 @@ mod other {
         if focus {
             window.focus_window();
         }
+    }
+
+    pub fn set_click_through(window: &Window, on: bool) {
+        let _ = window.set_cursor_hittest(!on);
     }
 
     pub fn set_alpha(_window: &Window, _alpha: f64) {}
