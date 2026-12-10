@@ -6,7 +6,9 @@
 - 还没截图时，“拼长图”和“逐张保存”按钮不可用
 - 逐张保存窗口去掉了“删除这张”按钮，删除请用缩略图右上角的叉或 Delete 键
 
-安装包同时支持 Apple 芯片和 Intel 芯片的 Mac，需要 macOS 14 或更新版本。安装包没有经过 Apple 公证，首次打开前请在终端执行：
+这一版开始同时提供 Windows 和 Linux 版。这两个平台的版本还没有在真机上充分测试，遇到问题欢迎提 issue。Linux 版的托盘图标需要桌面环境支持 StatusNotifierItem（KDE 自带，GNOME 需要装 AppIndicator 扩展）。
+
+macOS 版同时支持 Apple 芯片和 Intel 芯片的 Mac，需要 macOS 14 或更新版本。安装包没有经过 Apple 公证，首次打开前请在终端执行：
 
 ```
 xattr -dr com.apple.quarantine "/Applications/截图.app"

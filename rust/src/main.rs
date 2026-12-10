@@ -1,5 +1,8 @@
 //! 截图：常驻菜单栏，按快捷键截图。
 
+// Windows 上不弹出控制台窗口
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 // egui 的 Id::new 在这个版本标记为过时，但图层和区域仍然要用它来取固定的名字
 #![allow(deprecated)]
 

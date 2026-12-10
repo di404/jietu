@@ -1,6 +1,6 @@
 # 截图（Jietu）
 
-一个常驻菜单栏的 macOS 截图工具，用 Rust 编写（winit + wgpu + egui），安装包大约 5 MB。
+一个常驻菜单栏（Windows 和 Linux 上是系统托盘）的截图工具，支持 macOS、Windows 和 Linux，用 Rust 编写（winit + wgpu + egui），安装包大约 5 MB。
 
 ## 功能
 
@@ -13,39 +13,20 @@
 
 ## 默认快捷键
 
-| 动作 | 快捷键 |
-| --- | --- |
-| 区域截图 | ⌃⌥1 |
-| 全屏截图 | ⌃⌥2 |
-| 开始 / 结束连续截图 | ⌃⌥3 |
-| 连续截图时截一张 | ⌃⌥4 |
+| 动作 | macOS | Windows / Linux |
+| --- | --- | --- |
+| 区域截图 | ⌃⌥1 | Ctrl+Alt+1 |
+| 全屏截图 | ⌃⌥2 | Ctrl+Alt+2 |
+| 开始 / 结束连续截图 | ⌃⌥3 | Ctrl+Alt+3 |
+| 连续截图时截一张 | ⌃⌥4 | Ctrl+Alt+4 |
 
-快捷键可以在菜单栏图标的“设置…”里修改。截图默认保存在 `~/Pictures/截图`。
+快捷键可以在菜单栏或托盘图标的“设置…”里修改。截图默认保存在用户目录下的 `Pictures/截图` 文件夹。
 
-## 安装
+各平台的安装包可以在 [Releases](../../releases) 下载。
 
-从 [Releases](../../releases) 下载 zip，解压后把“截图.app”拖到“应用程序”文件夹。
+## 源码
 
-安装包没有经过 Apple 公证，第一次打开时系统会拦下。可以在终端里去掉隔离标记后再打开：
-
-```bash
-xattr -dr com.apple.quarantine "/Applications/截图.app"
-```
-
-第一次截图时系统会请求“屏幕录制”权限，在“系统设置 › 隐私与安全性 › 屏幕录制”里允许即可。需要 macOS 14 或更新版本。
-
-## 从源码构建
-
-需要 Rust（stable）和 Xcode 命令行工具。
-
-```bash
-cd rust
-./bundle.sh --release
-```
-
-打包好的应用在 `build/rust/截图.app`。不加 `--release` 时打出的是开发版“截图 Dev.app”，它用独立的包名和 ⌃⌥6–9 快捷键，可以和正式版同时运行。
-
-`Sources/Jietu` 是最早的 Swift 版本，现在已由 Rust 版取代，保留作参考。
+Rust 版的源码在 `rust/` 目录。`Sources/Jietu` 是最早的 Swift 版本，现在已由 Rust 版取代，保留作参考。
 
 ## 许可证
 
