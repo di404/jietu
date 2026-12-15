@@ -14,6 +14,16 @@ pub const SETTINGS: &str = "settings";
 pub const UPDATE: &str = "update";
 pub const QUIT: &str = "quit";
 
+/// 图标由 scripts/make_icon.swift 生成，和应用图标是同一个图形。
+/// macOS 用单色模板图，由系统按菜单栏深浅上色；其他平台用彩色图标。
+fn image() -> Result<tray_icon::Icon, String> {
+    #[cfg(target_os = "macos")]
+    let icon = tray_icon::Icon::from_rgba_with_scale(include_bytes!("../assets/tray-template-36.rgba").to_vec(), 36, 36, 2.0);
+    #[cfg(not(target_os = "macos"))]
+    let icon = tray_icon::Icon::from_rgba(include_bytes!("../assets/tray-color-32.rgba").to_vec(), 32, 32);
+    icon.map_err(|e| e.to_string())
+}
+
 pub struct Tray {
     _icon: TrayIcon,
     region: MenuItem,
@@ -46,14 +56,11 @@ impl Tray {
         ])
         .map_err(|e| e.to_string())?;
 
-        let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("截图");
-        if let Some((w, h, rgba)) = crate::platform::symbol_image("scissors", 13.0, 2.0) {
-            if let Ok(icon) = tray_icon::Icon::from_rgba_with_scale(rgba, w, h, 2.0) {
-                builder = builder.with_icon(icon).with_icon_as_template(true);
-            }
-        } else {
-            builder = builder.with_title("截图");
-        }
+        let builder = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_tooltip("截图")
+            .with_icon(image()?)
+            .with_icon_as_template(cfg!(target_os = "macos"));
         let icon = builder.build().map_err(|e| e.to_string())?;
         let tray = Tray { _icon: icon, region, full_screen, continuous, update };
         tray.update(false);
