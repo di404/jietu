@@ -25,6 +25,7 @@ mod settings;
 mod stitch;
 mod toast;
 mod tray;
+mod update;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -47,6 +48,9 @@ enum AppEvent {
     Menu(String),
     /// 连续截图的一张截好了
     Shot(usize, Result<capture::SendImage, String>),
+    /// 查完有没有新版本；`manual` 表示是用户点的菜单
+    UpdateChecked { manual: bool, result: Result<Option<update::Release>, String> },
+    UpdateDownloaded(Result<update::Staged, String>),
 }
 
 /// 稍后执行的操作
@@ -58,6 +62,10 @@ enum Delayed {
     /// 调试：连续截图流程，数字是第几步
     ContScript(u8),
     Settings,
+    /// 后台检查新版本
+    CheckUpdate,
+    /// 调试：检查、下载并安装，中间不弹窗；加 ask 时和点菜单一样
+    UpdateScript,
 }
 
 struct App {
@@ -75,6 +83,7 @@ struct App {
     proxy: EventLoopProxy<AppEvent>,
     /// 调试用：启动后自动执行一个动作（`--auto region|full|continuous|script|pin`）
     auto: Option<Delayed>,
+    update: update::State,
 }
 
 impl App {
@@ -105,7 +114,10 @@ impl App {
         } else {
             platform::request_permission();
         }
-        log::write(&format!("启动完成，开发版={}", prefs::is_dev()));
+        log::write(&format!("启动完成，版本 {}，开发版={}", update::Version::current(), prefs::is_dev()));
+        if !prefs::is_dev() {
+            self.timers.push((Instant::now() + update::FIRST_CHECK, Delayed::CheckUpdate));
+        }
         if let Some(a) = self.auto {
             self.timers.push((Instant::now() + Duration::from_millis(1000), a));
         }
@@ -451,7 +463,8 @@ impl App {
                 platform::open_folder(&f);
             }
             tray::SETTINGS => self.open_settings(el),
-            tray::QUIT => el.exit(),
+            tray::UPDATE => self.update_clicked(el),
+            tray::QUIT => self.quit(el),
             other => {
                 let Some((n, action)) = pin::parse_menu_id(other) else { return };
                 let Some(i) = self.pins.iter().position(|p| p.id == n) else { return };
@@ -464,6 +477,148 @@ impl App {
                 }
             }
         }
+    }
+
+    fn set_update(&mut self, state: update::State) {
+        self.update = state;
+        if let Some(t) = &self.tray {
+            t.set_update(&self.update);
+        }
+    }
+
+    fn check_update(&mut self, manual: bool) {
+        // 正在下载或已经准备好时不用再查
+        if !matches!(self.update, update::State::Idle | update::State::Available(_)) {
+            return;
+        }
+        self.set_update(update::State::Checking);
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(AppEvent::UpdateChecked { manual, result: update::check() });
+        });
+    }
+
+    fn update_checked(&mut self, manual: bool, result: Result<Option<update::Release>, String>) {
+        match result {
+            Ok(Some(r)) => {
+                log::write(&format!("发现新版本 {}", r.version));
+                self.set_update(update::State::Available(r.clone()));
+                if !manual && matches!(self.auto, Some(Delayed::UpdateScript)) {
+                    self.download_update(r);
+                } else if manual {
+                    self.offer_update(r);
+                } else if r.first_notice() {
+                    self.toast(&format!("有新版本 {}，可以在菜单里更新", r.version));
+                }
+            }
+            Ok(None) => {
+                self.set_update(update::State::Idle);
+                if manual {
+                    self.toast(&format!("已经是最新版本 {}", update::Version::current()));
+                }
+            }
+            Err(e) => {
+                log::write(&format!("检查更新失败：{e}"));
+                self.set_update(update::State::Idle);
+                if manual {
+                    show_update_error("没能检查更新", &e);
+                }
+            }
+        }
+    }
+
+    fn update_clicked(&mut self, el: &ActiveEventLoop) {
+        match &self.update {
+            update::State::Idle => self.check_update(true),
+            update::State::Available(r) => self.offer_update(r.clone()),
+            update::State::Ready(_) => self.install_update(el),
+            update::State::Checking | update::State::Downloading(_) => {}
+        }
+    }
+
+    fn offer_update(&mut self, r: update::Release) {
+        let action = if update::CAN_INSTALL { "现在更新" } else { "打开下载页面" };
+        if !platform::confirm(false, &format!("有新版本 {}", r.version), &r.notes, action, "以后再说") {
+            return;
+        }
+        if update::CAN_INSTALL {
+            self.download_update(r);
+        } else {
+            platform::open_folder(std::path::Path::new(update::RELEASE_PAGE));
+        }
+    }
+
+    fn download_update(&mut self, r: update::Release) {
+        self.set_update(update::State::Downloading(r.clone()));
+        self.toast("正在下载新版本，装好后会自动重新打开");
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(AppEvent::UpdateDownloaded(update::download(&r)));
+        });
+    }
+
+    fn update_downloaded(&mut self, el: &ActiveEventLoop, result: Result<update::Staged, String>) {
+        match result {
+            Ok(staged) => {
+                log::write("新版本已下载并通过验证");
+                self.set_update(update::State::Ready(staged));
+                if self.is_busy() {
+                    self.toast("新版本已准备好，可以在菜单里重新打开");
+                } else {
+                    self.install_update(el);
+                }
+            }
+            Err(e) => {
+                log::write(&format!("更新失败：{e}"));
+                if let update::State::Downloading(r) = std::mem::replace(&mut self.update, update::State::Idle) {
+                    self.set_update(update::State::Available(r));
+                }
+                show_update_error("更新没有完成", &e);
+            }
+        }
+    }
+
+    /// 有正在进行的截图、没保存的图或钉图时，不能自己重新打开
+    fn is_busy(&self) -> bool {
+        self.session.is_some()
+            || !self.finishes.is_empty()
+            || !self.pins.is_empty()
+            || self.overlay.as_ref().is_some_and(|o| o.is_open())
+    }
+
+    fn install_update(&mut self, el: &ActiveEventLoop) {
+        if self.is_busy()
+            && !platform::confirm(
+                true,
+                "现在重新打开吗？",
+                "钉在桌面的图片和还没保存的截图会关闭。",
+                "重新打开",
+                "取消",
+            )
+        {
+            return;
+        }
+        let update::State::Ready(staged) = &self.update else { return };
+        match staged.install(true) {
+            Ok(()) => {
+                log::write("已换成新版本，准备重新打开");
+                el.exit();
+            }
+            Err(e) => {
+                log::write(&format!("安装更新失败：{e}"));
+                show_update_error("更新没有完成", &e);
+            }
+        }
+    }
+
+    /// 退出时如果新版本已经准备好，顺便换上，下次打开就是新版本
+    fn quit(&mut self, el: &ActiveEventLoop) {
+        if let update::State::Ready(staged) = &self.update
+            && let Err(e) = staged.install(false)
+        {
+            log::write(&format!("退出时安装更新失败：{e}"));
+        }
+        el.exit();
     }
 
     fn next_wake(&mut self) -> Option<Instant> {
@@ -511,6 +666,11 @@ impl App {
                 Delayed::Script => self.script(el),
                 Delayed::ContScript(step) => self.cont_script(el, step),
                 Delayed::Settings => self.open_settings(el),
+                Delayed::CheckUpdate => {
+                    self.check_update(false);
+                    self.timers.push((Instant::now() + update::CHECK_INTERVAL, Delayed::CheckUpdate));
+                }
+                Delayed::UpdateScript => self.check_update(std::env::args().any(|a| a == "ask")),
             }
         }
         if let Some(t) = &mut self.toast
@@ -546,17 +706,20 @@ impl Overlay {
 }
 
 fn show_permission_alert() {
-    platform::activate();
-    let r = rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Warning)
-        .set_title("需要屏幕录制权限")
-        .set_description("请在“系统设置 › 隐私与安全性 › 屏幕与系统录音”中允许“截图”，然后重新打开本应用。")
-        .set_buttons(rfd::MessageButtons::OkCancelCustom("打开系统设置".into(), "稍后".into()))
-        .show();
-    if matches!(r, rfd::MessageDialogResult::Ok)
-        || matches!(&r, rfd::MessageDialogResult::Custom(s) if s == "打开系统设置")
-    {
+    if platform::confirm(
+        true,
+        "需要屏幕录制权限",
+        "请在“系统设置 › 隐私与安全性 › 屏幕与系统录音”中允许“截图”，然后重新打开本应用。",
+        "打开系统设置",
+        "稍后",
+    ) {
         platform::open_privacy_settings();
+    }
+}
+
+fn show_update_error(title: &str, text: &str) {
+    if platform::confirm(true, title, text, "打开下载页面", "关闭") {
+        platform::open_folder(std::path::Path::new(update::RELEASE_PAGE));
     }
 }
 
@@ -611,6 +774,8 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::Menu(id) => self.menu(el, &id),
+            AppEvent::UpdateChecked { manual, result } => self.update_checked(manual, result),
+            AppEvent::UpdateDownloaded(r) => self.update_downloaded(el, r),
             AppEvent::Shot(i, r) => {
                 let img = match r {
                     Ok(img) => Some(img.0),
@@ -731,6 +896,7 @@ fn main() {
         "script" | "pin" => Some(Delayed::Script),
         "cont" => Some(Delayed::ContScript(0)),
         "settings" => Some(Delayed::Settings),
+        "update" => Some(Delayed::UpdateScript),
         _ => None,
     });
     let proxy = event_loop.create_proxy();
@@ -748,6 +914,7 @@ fn main() {
         settings: None,
         proxy,
         auto,
+        update: update::State::Idle,
     };
     event_loop.run_app(&mut app).expect("事件循环出错");
 }

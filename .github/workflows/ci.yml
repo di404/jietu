@@ -30,14 +30,47 @@ jobs:
       - name: Test
         run: cargo test --release
 
+      - name: Check version
+        if: github.ref_type == 'tag'
+        run: |
+          # 版本号不一致时，更新后的应用会一直以为自己还是旧版
+          VERSION="${GITHUB_REF_NAME#v}"
+          CARGO=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          PLIST=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" ../Resources/Info.plist)
+          echo "tag=$VERSION Cargo.toml=$CARGO Info.plist=$PLIST"
+          [[ "$CARGO" == "$VERSION" && "$PLIST" == "$VERSION" ]]
+
       - name: Bundle universal app
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
         run: |
           ./bundle.sh --release
           cargo build --release --target x86_64-apple-darwin
           APP="../build/rust/截图.app"
           lipo -create target/release/jietu target/x86_64-apple-darwin/release/jietu \
             -output "$APP/Contents/MacOS/Jietu"
-          codesign --force --sign - --identifier com.fuyingdi.jietu "$APP"
+
+          if [[ -n "$CERT_P12" ]]; then
+            # 每个版本都用同一个证书签名，软件内更新才能通过验证，屏幕录制授权也会保留
+            KEYCHAIN="$RUNNER_TEMP/sign.keychain-db"
+            KEYCHAIN_PASSWORD=$(uuidgen)
+            echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+            security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+            security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+            rm "$RUNNER_TEMP/cert.p12"
+            IDENTITY=$(security find-identity -p codesigning "$KEYCHAIN" | awk '/"Jietu Release"/ {print $2; exit}')
+            codesign --force --sign "$IDENTITY" --keychain "$KEYCHAIN" --identifier com.fuyingdi.jietu "$APP"
+            security delete-keychain "$KEYCHAIN"
+          elif [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            echo "::error::没有配置签名证书，请先运行 scripts/make_signing_cert.sh"
+            exit 1
+          else
+            codesign --force --sign - --identifier com.fuyingdi.jietu "$APP"
+          fi
+          codesign --verify --strict "$APP"
           lipo -info "$APP/Contents/MacOS/Jietu"
           codesign -dv "$APP"
           VERSION="${GITHUB_REF_NAME#v}"

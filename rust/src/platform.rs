@@ -227,6 +227,21 @@ mod mac {
         NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     }
 
+    /// 弹出带应用图标的系统对话框，`ok` 是默认按钮，点了它返回 true
+    pub fn confirm(warning: bool, title: &str, text: &str, ok: &str, cancel: &str) -> bool {
+        use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle};
+        let mtm = MainThreadMarker::new().unwrap();
+        activate();
+        let a = NSAlert::new(mtm);
+        a.setAlertStyle(if warning { NSAlertStyle::Warning } else { NSAlertStyle::Informational });
+        a.setMessageText(&NSString::from_str(title));
+        a.setInformativeText(&NSString::from_str(text));
+        a.addButtonWithTitle(&NSString::from_str(ok));
+        // Esc 等于点取消
+        a.addButtonWithTitle(&NSString::from_str(cancel)).setKeyEquivalent(&NSString::from_str("\u{1b}"));
+        a.runModal() == NSAlertFirstButtonReturn
+    }
+
     /// 记下截图前在前台的应用，截完把焦点还给它
     pub fn remember_frontmost() {
         let app = NSWorkspace::sharedWorkspace().frontmostApplication();
@@ -351,6 +366,17 @@ mod other {
     }
 
     pub fn activate() {}
+
+    /// 弹出两个按钮的对话框，点了 `ok` 返回 true
+    pub fn confirm(warning: bool, title: &str, text: &str, ok: &str, cancel: &str) -> bool {
+        let r = rfd::MessageDialog::new()
+            .set_level(if warning { rfd::MessageLevel::Warning } else { rfd::MessageLevel::Info })
+            .set_title(title)
+            .set_description(text)
+            .set_buttons(rfd::MessageButtons::OkCancelCustom(ok.into(), cancel.into()))
+            .show();
+        matches!(r, rfd::MessageDialogResult::Ok) || matches!(&r, rfd::MessageDialogResult::Custom(s) if s == ok)
+    }
     pub fn remember_frontmost() {}
     pub fn restore_frontmost() {}
 

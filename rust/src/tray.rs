@@ -11,6 +11,7 @@ pub const FULL_SCREEN: &str = "fullScreen";
 pub const CONTINUOUS: &str = "continuous";
 pub const OPEN_FOLDER: &str = "openFolder";
 pub const SETTINGS: &str = "settings";
+pub const UPDATE: &str = "update";
 pub const QUIT: &str = "quit";
 
 pub struct Tray {
@@ -18,6 +19,7 @@ pub struct Tray {
     region: MenuItem,
     full_screen: MenuItem,
     continuous: MenuItem,
+    update: MenuItem,
 }
 
 impl Tray {
@@ -28,6 +30,7 @@ impl Tray {
         let open = MenuItem::with_id(OPEN_FOLDER, "打开截图文件夹", true, None);
         let settings =
             MenuItem::with_id(SETTINGS, "设置…", true, Some(Accelerator::new(Modifiers::META, Code::Comma)));
+        let update = MenuItem::with_id(UPDATE, "检查更新…", true, None);
         let quit = MenuItem::with_id(QUIT, "退出", true, Some(Accelerator::new(Modifiers::META, Code::KeyQ)));
         let menu = Menu::new();
         menu.append_items(&[
@@ -37,6 +40,7 @@ impl Tray {
             &PredefinedMenuItem::separator(),
             &open,
             &settings,
+            &update,
             &PredefinedMenuItem::separator(),
             &quit,
         ])
@@ -51,9 +55,15 @@ impl Tray {
             builder = builder.with_title("截图");
         }
         let icon = builder.build().map_err(|e| e.to_string())?;
-        let tray = Tray { _icon: icon, region, full_screen, continuous };
+        let tray = Tray { _icon: icon, region, full_screen, continuous, update };
         tray.update(false);
         Ok(tray)
+    }
+
+    pub fn set_update(&self, state: &crate::update::State) {
+        let (text, enabled) = state.menu_label();
+        self.update.set_text(text);
+        self.update.set_enabled(enabled);
     }
 
     /// 菜单里显示当前快捷键；连续截图进行中时显示“结束连续截图”
