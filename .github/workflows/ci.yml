@@ -61,6 +61,8 @@ jobs:
             security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
             security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
             rm "$RUNNER_TEMP/cert.p12"
+            # codesign 拼证书链时只查搜索列表里的钥匙串，光用 --keychain 指定不够
+            security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
             IDENTITY=$(security find-identity -p codesigning "$KEYCHAIN" | awk '/"Jietu Release"/ {print $2; exit}')
             codesign --force --sign "$IDENTITY" --keychain "$KEYCHAIN" --identifier com.fuyingdi.jietu "$APP"
             security delete-keychain "$KEYCHAIN"
