@@ -44,23 +44,24 @@ pub struct Segment {
     pub height: u32,
 }
 
-/// `band` 为 None 时直接拼接整张图
+/// 第 `index` 张图进入长图的部分（像素：y 起点和高度）。预览和输出都用它，保证所见即所得。
+/// `band` 为 None 时是整张图；台词模式下第一张从顶部到字幕区底边，之后每张只有字幕区。
+pub fn source_rows(index: usize, height: u32, band: Option<SubtitleBand>) -> (u32, u32) {
+    let h = height as f64;
+    let Some(b) = band else { return (0, height.max(1)) };
+    let top = if index == 0 { 0.0 } else { (b.top * h).round() };
+    let bottom = (top + 1.0).max((b.bottom * h).round()).min(h);
+    (top as u32, (bottom - top).max(1.0) as u32)
+}
+
 pub fn segments(frames: &[Image], band: Option<SubtitleBand>, width: u32) -> Vec<Segment> {
     frames
         .iter()
         .enumerate()
         .map(|(i, f)| {
-            let h = f.height as f64;
-            let (top, bottom) = match band {
-                None => (0.0, h),
-                Some(b) => {
-                    let top = if i == 0 { 0.0 } else { (b.top * h).round() };
-                    (top, (top + 1.0).max((b.bottom * h).round()).min(h))
-                }
-            };
-            let src_h = (bottom - top).max(1.0);
-            let height = (src_h * width as f64 / f.width as f64).round().max(1.0) as u32;
-            Segment { index: i, src_y: top as u32, src_h: src_h as u32, height }
+            let (src_y, src_h) = source_rows(i, f.height, band);
+            let height = (src_h as f64 * width as f64 / f.width as f64).round().max(1.0) as u32;
+            Segment { index: i, src_y, src_h, height }
         })
         .collect()
 }
@@ -262,5 +263,13 @@ mod tests {
         let img = compose(&frames, None).unwrap();
         assert_eq!(img.height, 300);
         assert_eq!(img.rgba[(100 * 10 * 4) as usize], 0);
+    }
+
+    #[test]
+    fn first_frame_ends_at_band_bottom() {
+        let band = Some(SubtitleBand { top: 0.8, bottom: 0.9 });
+        assert_eq!(source_rows(0, 100, band), (0, 90));
+        assert_eq!(source_rows(1, 100, band), (80, 10));
+        assert_eq!(source_rows(0, 100, None), (0, 100));
     }
 }

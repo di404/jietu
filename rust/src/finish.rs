@@ -15,6 +15,8 @@ use crate::gfx::{Gpu, Host};
 use crate::stitch::{self, SubtitleBand};
 
 const BAR: f32 = 60.0;
+/// 底栏的按钮全部放得下的宽度
+const MIN_WIDTH: f64 = 520.0;
 
 pub enum FinishAction {
     Toast(String),
@@ -171,6 +173,8 @@ pub struct Finish {
     band: SubtitleBand,
     /// 台词模式：只拼每张的字幕区
     subtitles: bool,
+    /// 已经自动对准过。只在第一次进入台词模式时做，来回切换不会冲掉手动调整
+    detected: bool,
     max_width: f32,
     drag: Option<(DragKind, f32, SubtitleBand)>,
     hover: Option<usize>,
@@ -180,26 +184,26 @@ pub struct Finish {
 
 #[derive(Clone, Copy)]
 enum Pending {
-    Detect,
+    /// `manual` 表示用户点了“自动对准字幕”
+    Detect { manual: bool },
     Stitch,
+    Copy,
     Undo,
     Remove(usize),
 }
 
-/// 每张图在预览里的位置和取自原图的部分（像素，y 起点和高度）。
-/// 台词模式下第一张显示整张图（字幕区以下会被遮暗），之后每张只显示字幕区；否则都显示整张图。
-fn layout(frames: &[Frame], band: Option<SubtitleBand>, width: f32) -> Vec<(Rect, f32, f32)> {
+/// 每张图在预览里的位置和取自原图的部分（像素，y 起点和高度），和拼出来的长图一致。
+/// `whole_first` 为 true 时第一张显示整张图，拖动字幕框时才能看到框下面的画面。
+fn layout(frames: &[Frame], band: Option<SubtitleBand>, whole_first: bool, width: f32) -> Vec<(Rect, f32, f32)> {
     let mut y = 0.0;
     frames
         .iter()
         .enumerate()
         .map(|(i, f)| {
             let s = width / f.image.width as f32;
-            let fh = f.image.height as f32;
-            let (sy, sh) = match band {
-                Some(b) if i > 0 => ((b.top as f32 * fh).round(), (b.height() as f32 * fh).round().max(1.0)),
-                _ => (0.0, fh),
-            };
+            let band = if whole_first && i == 0 { None } else { band };
+            let (sy, sh) = stitch::source_rows(i, f.image.height, band);
+            let (sy, sh) = (sy as f32, sh as f32);
             let r = Rect::from_min_size(Pos2::new(0.0, y), Vec2::new(width, sh * s));
             y += r.height();
             (r, sy, sh)
@@ -209,20 +213,25 @@ fn layout(frames: &[Frame], band: Option<SubtitleBand>, width: f32) -> Vec<(Rect
 
 impl Finish {
     pub fn new(el: &ActiveEventLoop, gpu: &Gpu, images: Vec<Image>, monitor: &MonitorInfo) -> Result<Finish, String> {
-        let band = SubtitleBand::saved().or_else(|| stitch::detect_band(&images)).unwrap_or(SubtitleBand::FALLBACK);
+        let subtitles = subtitle_mode_saved();
+        // 每组截图的字幕位置可能不同，进入台词模式时先识别，识别不到再用上次的位置
+        let band = subtitles
+            .then(|| stitch::detect_band(&images))
+            .flatten()
+            .or_else(SubtitleBand::saved)
+            .unwrap_or(SubtitleBand::FALLBACK);
         let scale = monitor.scale as f32;
         let first = &images[0];
         let max_width = first.width as f32 / scale;
         let vf = crate::platform::visible_frame(monitor.id).unwrap_or(monitor.frame);
         let preview_width = max_width.clamp(360.0, 760.0);
 
-        let subtitles = subtitle_mode_saved();
         let window_title = "拼长图";
         let attrs = Window::default_attributes()
             .with_title(window_title)
             .with_visible(false)
             .with_theme(Some(winit::window::Theme::Dark))
-            .with_min_inner_size(LogicalSize::new(420.0, 320.0))
+            .with_min_inner_size(LogicalSize::new(MIN_WIDTH, 320.0))
             .with_inner_size(LogicalSize::new(400.0, 300.0));
         let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
         let mut host = Host::new(gpu, window, None);
@@ -230,9 +239,9 @@ impl Finish {
         host.set_color_space(first.cs.clone());
         let frames: Vec<Frame> = images.into_iter().map(|img| Frame::new(gpu, &mut host, img)).collect();
 
-        let preview_h = layout(&frames, subtitles.then_some(band), preview_width).last().map(|l| l.0.max.y).unwrap_or(0.0);
+        let preview_h = layout(&frames, subtitles.then_some(band), false, preview_width).last().map(|l| l.0.max.y).unwrap_or(0.0);
         let content_h = (preview_h + 32.0).min(vf[3] as f32 * 0.8 - BAR);
-        let size = [(preview_width + 32.0) as f64, (content_h + BAR) as f64];
+        let size = [((preview_width + 32.0) as f64).max(MIN_WIDTH), (content_h + BAR) as f64];
         let _ = host.window.request_inner_size(LogicalSize::new(size[0], size[1]));
         host.window.set_outer_position(LogicalPosition::new(
             vf[0] + (vf[2] - size[0]) / 2.0,
@@ -247,6 +256,7 @@ impl Finish {
             removed: vec![],
             band,
             subtitles,
+            detected: subtitles,
             max_width,
             drag: None,
             hover: None,
@@ -290,21 +300,27 @@ impl Finish {
                 }
                 None
             }
-            Pending::Detect => {
+            Pending::Detect { manual } => {
                 let imgs: Vec<Image> = self.frames.iter().map(|f| f.image.clone()).collect();
                 match stitch::detect_band(&imgs) {
                     Some(b) => {
                         self.band = b;
-                        b.save();
+                        if manual {
+                            b.save();
+                        }
                         None
                     }
+                    None if !manual => None,
                     None => Some(FinishAction::Toast("没有找到字幕".into())),
                 }
             }
+            Pending::Copy => match self.compose() {
+                Some(img) if crate::output::copy(&img) => Some(FinishAction::Saved("长图已复制".into())),
+                Some(_) => Some(FinishAction::Toast("复制失败".into())),
+                None => Some(FinishAction::Toast("拼接失败".into())),
+            },
             Pending::Stitch => {
-                let imgs: Vec<Image> = self.frames.iter().map(|f| f.image.clone()).collect();
-                let band = self.subtitles.then_some(self.band);
-                match stitch::compose(&imgs, band) {
+                match self.compose() {
                     Some(img) => {
                         let folder = crate::prefs::save_folder();
                         let _ = std::fs::create_dir_all(&folder);
@@ -319,8 +335,13 @@ impl Finish {
         }
     }
 
+    fn compose(&self) -> Option<Image> {
+        let imgs: Vec<Image> = self.frames.iter().map(|f| f.image.clone()).collect();
+        stitch::compose(&imgs, self.subtitles.then_some(self.band))
+    }
+
     fn paint(&mut self, gpu: &Gpu) {
-        let Finish { host, frames, band, subtitles, max_width, drag, hover, hover_remove, pending, .. } = self;
+        let Finish { host, frames, band, subtitles, detected, max_width, drag, hover, hover_remove, pending, .. } = self;
         let max_width = *max_width;
         host.paint(gpu, false, |ctx| {
             if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z)) {
@@ -340,15 +361,25 @@ impl Finish {
                         *subtitles = on;
                         *drag = None;
                         crate::prefs::set_numbers(SUBTITLE_KEY, Some(&[if on { 1.0 } else { 0.0 }]));
+                        if on && !*detected {
+                            *detected = true;
+                            *pending = Some(Pending::Detect { manual: false });
+                        }
                     }
                     if *subtitles {
                         let (_, detect) = button(ui, r.left() + 16.0 + sw + 10.0, y, "自动对准字幕", false, true);
                         if detect {
-                            *pending = Some(Pending::Detect);
+                            *pending = Some(Pending::Detect { manual: true });
                         }
                     }
                     let ws = button_width(ui, "保存长图");
-                    let (_, st) = button(ui, r.right() - 16.0 - ws, y, "保存长图", true, true);
+                    let x_save = r.right() - 16.0 - ws;
+                    let (_, st) = button(ui, x_save, y, "保存长图", true, true);
+                    let (_, copy) = button(ui, x_save - 8.0 - button_width(ui, "仅复制"), y, "仅复制", false, true);
+                    // ⌘C 在 egui 里是单独的复制事件
+                    if copy || ui.input(|i| i.events.contains(&egui::Event::Copy)) {
+                        *pending = Some(Pending::Copy);
+                    }
                     if st || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         *pending = Some(Pending::Stitch);
                     }
@@ -358,7 +389,7 @@ impl Finish {
                     let available = ui.available_width();
                     let width = (available - 32.0).min(max_width).max(50.0);
                     let subtitles = *subtitles;
-                    let items = layout(frames, subtitles.then_some(*band), width);
+                    let items = layout(frames, subtitles.then_some(*band), drag.is_some(), width);
                     let total = items.last().map(|l| l.0.max.y).unwrap_or(0.0);
                     let (outer, _) = ui.allocate_exact_size(Vec2::new(available, total + 32.0), Sense::hover());
                     let origin = Pos2::new(outer.min.x + ((available - width) / 2.0).round(), outer.min.y + 16.0);
@@ -373,14 +404,18 @@ impl Finish {
                         let uv = Rect::from_min_max(Pos2::new(0.0, sy / fh), Pos2::new(1.0, (sy + sh) / fh));
                         painter.image(f.tex, at(*r), uv, Color32::WHITE);
                     }
-                    let cover = at(items[0].0);
+                    // 第一张整张图的位置，字幕框按它换算，和当前显示多少无关
+                    let first = &frames[0].image;
+                    let cover = Rect::from_min_size(origin, Vec2::new(width, width * first.height as f32 / first.width as f32));
                     let b = Rect::from_min_max(
                         Pos2::new(cover.min.x, cover.min.y + band.top as f32 * cover.height()),
                         Pos2::new(cover.max.x, cover.min.y + band.bottom as f32 * cover.height()),
                     );
                     if subtitles {
-                        // 第一张里不会进入长图的部分
-                        painter.rect_filled(Rect::from_min_max(Pos2::new(cover.min.x, b.max.y), cover.max), 0, Color32::from_black_alpha(140));
+                        if drag.is_some() {
+                            // 拖动时第一张整张显示，遮暗不会进入长图的部分
+                            painter.rect_filled(Rect::from_min_max(Pos2::new(cover.min.x, b.max.y), cover.max), 0, Color32::from_black_alpha(140));
+                        }
                         painter.rect_filled(b, 0, ACCENT.gamma_multiply(0.08));
                         painter.rect_stroke(b.shrink(1.0), 0, Stroke::new(2.0, ACCENT), StrokeKind::Middle);
                         for y in [b.min.y, b.max.y] {
@@ -397,9 +432,24 @@ impl Finish {
                     }
 
                     let remove_rect = |r: Rect| Rect::from_center_size(Pos2::new(r.max.x - 11.0 - 6.0, r.center().y), Vec2::splat(22.0));
+                    let hit = |p: Pos2| -> Option<DragKind> {
+                        if !subtitles || p.x < b.min.x || p.x > b.max.x {
+                            return None;
+                        }
+                        if (p.y - b.min.y).abs() <= 6.0 {
+                            Some(DragKind::Top)
+                        } else if (p.y - b.max.y).abs() <= 6.0 {
+                            Some(DragKind::Bottom)
+                        } else if b.contains(p) {
+                            Some(DragKind::Move)
+                        } else {
+                            None
+                        }
+                    };
                     let pointer = resp.hover_pos();
                     let (h, on_remove) = match pointer {
-                        Some(p) if drag.is_none() => {
+                        // 字幕框底边和第二张图相接，抓得到字幕框时不算停在图上
+                        Some(p) if drag.is_none() && hit(p).is_none() => {
                             let h = items.iter().position(|(r, _, _)| at(*r).contains(p));
                             let on = can_remove && h.is_some_and(|h| h >= first_removable && remove_rect(at(items[h].0)).contains(p));
                             (h, on)
@@ -417,24 +467,12 @@ impl Finish {
                     }
 
                     // 拖动字幕框
-                    let hit = |p: Pos2| -> Option<DragKind> {
-                        if !subtitles || p.x < b.min.x || p.x > b.max.x {
-                            return None;
-                        }
-                        if (p.y - b.min.y).abs() <= 6.0 {
-                            Some(DragKind::Top)
-                        } else if (p.y - b.max.y).abs() <= 6.0 {
-                            Some(DragKind::Bottom)
-                        } else if b.contains(p) {
-                            Some(DragKind::Move)
-                        } else {
-                            None
-                        }
-                    };
                     if resp.drag_started() {
-                        if let Some(p) = resp.interact_pointer_pos() {
+                        // 移动一小段后才算拖动，这时指针已经离开边线，要按按下时的位置判断抓的是哪里
+                        if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
                             if let Some(k) = hit(p) {
                                 *drag = Some((k, p.y, *band));
+                                ctx.request_repaint();
                             }
                         }
                     }
@@ -459,6 +497,7 @@ impl Finish {
                     }
                     if resp.drag_stopped() && drag.take().is_some() {
                         band.save();
+                        ctx.request_repaint();
                     }
                     let cursor = match drag.map(|d| d.0).or_else(|| pointer.and_then(hit)) {
                         Some(DragKind::Top | DragKind::Bottom) => Some(CursorIcon::ResizeVertical),
