@@ -1,7 +1,7 @@
 #!/bin/zsh
 # 提交后自动更新本机“应用程序”里的截图.app。由 .git/hooks/post-commit 调用，在后台运行。
 # 只在 main 分支、而且这次提交改了应用代码时才装；装的是刚提交的版本，工作区里没提交的改动不会进去。
-# 第一次使用：scripts/auto_install.sh --setup（写入 post-commit 钩子）
+# 第一次使用：scripts/auto_install.sh --setup（写入 post-commit 钩子）；--force 不管这次提交改了什么，直接装当前提交
 set -e
 REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 
@@ -15,7 +15,9 @@ nohup "$(git rev-parse --show-toplevel)/scripts/auto_install.sh" >/dev/null 2>&1
 fi
 
 [[ "$(git -C "$REPO" branch --show-current)" == "main" ]] || exit 0
-git -C "$REPO" diff-tree --no-commit-id --name-only -r HEAD | grep -qE '^(rust/(src|assets)/|rust/Cargo\.|rust/bundle\.sh|Resources/)' || exit 0
+[[ "$1" == "--force" ]] ||
+  git -C "$REPO" diff-tree --no-commit-id --name-only -r HEAD | grep -qE '^(rust/(src|assets)/|rust/Cargo\.|rust/bundle\.sh|Resources/)' ||
+  exit 0
 
 CACHE="$HOME/Library/Caches/jietu-auto-install"
 LOG="$HOME/Library/Logs/jietu-auto-install.log"
