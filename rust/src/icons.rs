@@ -65,6 +65,16 @@ fn fallback(p: &Painter, name: &str, size: f32, c: Pos2, color: Color32) {
             p.line_segment([c - Vec2::splat(s * 0.7), c + Vec2::splat(s * 0.7)], st);
             p.line_segment([c + Vec2::new(-s * 0.7, s * 0.7), c + Vec2::new(s * 0.7, -s * 0.7)], st);
         }
+        "pencil" => {
+            // 斜放的笔杆和笔尖
+            let (a, b) = (c + Vec2::new(s * 0.75, -s * 0.75), c + Vec2::new(-s * 0.45, s * 0.45));
+            p.line_segment([a, b], Stroke::new(s * 0.45, color));
+            p.add(Shape::convex_polygon(
+                vec![b + Vec2::new(-s * 0.2, -s * 0.2), b + Vec2::new(s * 0.2, s * 0.2), c + Vec2::new(-s * 0.85, s * 0.85)],
+                color,
+                Stroke::NONE,
+            ));
+        }
         _ => {
             p.rect_stroke(Rect::from_center_size(c, Vec2::splat(size * 0.8)), 2.0, st, egui::StrokeKind::Middle);
         }

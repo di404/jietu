@@ -66,6 +66,10 @@ enum Delayed {
     CheckUpdate,
     /// 调试：检查、下载并安装，中间不弹窗；加 ask 时和点菜单一样
     UpdateScript,
+    /// 调试：用命令行给的 .rgba 文件（8 字节宽高 + RGBA）打开拼长图窗口
+    StitchScript,
+    /// 调试：在拼长图窗口里模拟解锁分界线并拖动，数字是第几步
+    StitchDrag(u8),
 }
 
 struct App {
@@ -209,6 +213,79 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn stitch_script(&mut self, el: &ActiveEventLoop) {
+        let frames: Vec<capture::Image> = std::env::args()
+            .filter(|a| a.ends_with(".rgba"))
+            .filter_map(|p| std::fs::read(p).ok())
+            .filter(|d| d.len() > 8)
+            .map(|d| {
+                let width = u32::from_le_bytes(d[0..4].try_into().unwrap());
+                let height = u32::from_le_bytes(d[4..8].try_into().unwrap());
+                capture::Image { width, height, rgba: d[8..].to_vec(), cs: None }
+            })
+            .collect();
+        let Some(monitor) = monitors(el).into_iter().next() else { return };
+        if frames.len() < 2 {
+            return;
+        }
+        match finish::Finish::new(el, self.gpu.as_ref().unwrap(), frames, &monitor) {
+            Ok(f) => {
+                self.finishes.push(finish::View::Stitch(f));
+                if std::env::args().any(|a| a == "drag") {
+                    self.timers.push((Instant::now() + Duration::from_millis(2000), Delayed::StitchDrag(0)));
+                }
+            }
+            Err(e) => log::write(&format!("打开拼长图窗口失败：{e}")),
+        }
+    }
+
+    /// 默认：解锁第一条分界线，把下面那张往上推 120 点，再把上面那张往下推 80 点并停住不松手。
+    /// 加 scroll 时测锁定状态下的拖动滚动、滚轮和滚动条；加 band 时测台词模式拖字幕框。
+    /// 每个要截屏检查的状态都停几秒。
+    fn stitch_drag(&mut self, step: u8) {
+        use finish::DebugAt;
+        let gpu = self.gpu.as_ref().unwrap();
+        let Some(f) = self.finishes.first_mut() else { return };
+        let scenario = ["scroll", "band"].into_iter().find(|s| std::env::args().any(|a| a == *s)).unwrap_or("seam");
+        let ptr = |target, at: (f32, f32), button| Some((target, at, button));
+        let (action, wait) = match (scenario, step) {
+            ("seam", 0) => (ptr(Some(DebugAt::Seam(0)), (0.0, 0.0), Some(true)), 100),
+            ("seam", 1) => (ptr(None, (0.0, 0.0), Some(false)), 2500),
+            ("seam", 2) => (ptr(None, (-200.0, 60.0), Some(true)), 50),
+            ("seam", 3..=8) => (ptr(None, (-200.0, 60.0 - 20.0 * (step - 2) as f32), None), 50),
+            ("seam", 9) => (ptr(None, (-200.0, -60.0), Some(false)), 2500),
+            ("seam", 10) => (ptr(None, (-200.0, -60.0), Some(true)), 50),
+            ("seam", 11..=14) => (ptr(None, (-200.0, -60.0 + 20.0 * (step - 10) as f32), None), 50),
+            ("seam", 15) => (ptr(None, (-200.0, 20.0), None), 4000),
+            ("seam", 16) => (ptr(None, (-200.0, 20.0), Some(false)), 0),
+            // 锁定时按住图往上拖 300 点
+            ("scroll", 0) => (ptr(Some(DebugAt::Seam(0)), (-200.0, 100.0), Some(true)), 50),
+            ("scroll", 1..=6) => (ptr(None, (-200.0, 100.0 - 50.0 * step as f32), None), 50),
+            ("scroll", 7) => (ptr(None, (-200.0, -200.0), Some(false)), 3000),
+            ("scroll", 8) => {
+                f.debug_wheel(gpu, -400.0);
+                (None, 3000)
+            }
+            ("scroll", 9) => (ptr(Some(DebugAt::Bar), (0.0, 0.0), Some(true)), 50),
+            ("scroll", 10..=12) => (ptr(None, (0.0, 60.0 * (step - 9) as f32), None), 50),
+            ("scroll", 13) => (ptr(None, (0.0, 180.0), None), 3000),
+            ("scroll", 14) => (ptr(None, (0.0, 180.0), Some(false)), 0),
+            ("band", 0) => {
+                f.debug_subtitles();
+                (None, 3000)
+            }
+            ("band", 1) => (ptr(Some(DebugAt::Band), (0.0, 0.0), Some(true)), 50),
+            ("band", 2..=4) => (ptr(None, (0.0, -20.0 * (step - 1) as f32), None), 50),
+            ("band", 5) => (ptr(None, (0.0, -60.0), None), 3000),
+            ("band", 6) => (ptr(None, (0.0, -60.0), Some(false)), 0),
+            _ => return,
+        };
+        if let Some((target, at, button)) = action {
+            f.debug_pointer(gpu, target, at, button);
+        }
+        self.timers.push((Instant::now() + Duration::from_millis(wait), Delayed::StitchDrag(step + 1)));
     }
 
     fn shoot(&mut self) {
@@ -671,6 +748,8 @@ impl App {
                     self.timers.push((Instant::now() + update::CHECK_INTERVAL, Delayed::CheckUpdate));
                 }
                 Delayed::UpdateScript => self.check_update(std::env::args().any(|a| a == "ask")),
+                Delayed::StitchScript => self.stitch_script(el),
+                Delayed::StitchDrag(step) => self.stitch_drag(step),
             }
         }
         if let Some(t) = &mut self.toast
@@ -897,6 +976,7 @@ fn main() {
         "cont" => Some(Delayed::ContScript(0)),
         "settings" => Some(Delayed::Settings),
         "update" => Some(Delayed::UpdateScript),
+        "stitch" => Some(Delayed::StitchScript),
         _ => None,
     });
     let proxy = event_loop.create_proxy();
